@@ -209,7 +209,7 @@ func ManagerOrderURL(endpoint, orderID string) string {
 // 形如 https://www.ovh.com/cgi-bin/order/display-order.cgi?orderId=…&orderPassword=…),
 // 打开即可查看并付款,无需登录;拿不到或不是 https 的 OVH 地址时退回控制面板深链。
 //
-// 注意:官方地址带订单密码,通知会发到 Telegram / Webhook,能看到消息的人都能打开订单页并付款。
+// 注意:官方地址带订单密码,通知会发到 Telegram / Webhook / 邮件,能看到消息的人都能打开订单页并付款。
 // 这是按账户所有者的要求做的取舍。
 func OrderLink(endpoint, orderID, checkoutURL string) string {
 	if u, err := url.Parse(strings.TrimSpace(checkoutURL)); err == nil && u.Scheme == "https" && isOVHHost(u.Hostname()) {

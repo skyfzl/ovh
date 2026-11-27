@@ -522,7 +522,7 @@ func PurchaseServer(ctx context.Context, state *app.State, item *types.QueueItem
 	state.Logger.Info(fmt.Sprintf("成功购买 %s 在 %s (订单ID: %s)",
 		item.PlanCode, item.Datacenter, orderID), "purchase")
 
-	// 成功通知走统一通知层(Telegram + Webhook 至少一条可达就发)。
+	// 成功通知走统一通知层(Telegram / Webhook / 邮件至少一条可达就发)。
 	// 以前被 TG 配置判断包住:Webhook-only 用户收不到"抢到了但没付款",
 	// 订单逾期作废 —— 这是整条链路里最不能丢的一条消息(issue #2)。
 	acc, _ := state.FindAccount(item.AccountID)

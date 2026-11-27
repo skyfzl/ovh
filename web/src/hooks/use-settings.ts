@@ -18,6 +18,15 @@ export interface SettingsConfig {
   /** Telegram 回调地址：Telegram 把用户点按钮的动作推到这里（进） */
   /** 自定义通知地址：补货/下单结果由本程序 POST 到这里（出）。和上面那个方向相反 */
   notifyWebhookUrl?: string;
+  /** 邮件通知 (SMTP):补货/下单结果同时发邮件。host/from/to 都填才算配上;user 为空不认证 */
+  emailSmtpHost?: string;
+  emailSmtpPort?: number;
+  emailSmtpUser?: string;
+  emailSmtpPass?: string;
+  emailFrom?: string;
+  emailTo?: string;
+  /** 加密方式:starttls(587) / tls(465) / none(25),默认 starttls */
+  emailSecurity?: string;
   /** 新建抢购任务的默认重试间隔（秒）。网页弹窗 / TG /buy / 一键下单按钮都用它 */
   defaultRetryInterval?: number;
   /** 监控触发的自动下单用的重试间隔（秒）。货刚出现那一刻窗口很窄，默认比普通任务激进 */

@@ -46,7 +46,7 @@ func AddSubscription(state *app.State, mon *monitor.Monitor) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 监控订阅必须有可用的 Telegram 通知,否则没意义
 		if ok, reason := notify.AnyAvailable(state, true); !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook 至少配一个):" + reason})
+			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook / 邮件至少配一个):" + reason})
 			return
 		}
 		var body struct {
@@ -169,7 +169,7 @@ func BatchAddAll(state *app.State, mon *monitor.Monitor) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 同 AddSubscription:批量添加也要求 TG 有效
 		if ok, reason := notify.AnyAvailable(state, true); !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook 至少配一个):" + reason})
+			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook / 邮件至少配一个):" + reason})
 			return
 		}
 		state.ServerPlansMu.RLock()
@@ -451,7 +451,7 @@ func TestNotification(state *app.State) gin.HandlerFunc {
 		state.Logger.Warn("测试通知一个通道都没送达", "monitor")
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"status": "error", "delivered": 0, "channels": chans,
-			"message": "没有任何通道送达。请在设置页配置 Telegram 或 Webhook", "code": "EDCB29851",
+			"message": "没有任何通道送达。请在设置页配置 Telegram、Webhook 或邮件", "code": "EDCB29851",
 		})
 	}
 }

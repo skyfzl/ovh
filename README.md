@@ -67,7 +67,7 @@ OVH 独立服务器 / VPS / Eco 系列**抢购 + 监控 + 管理**控制台。
 | 前端 | Vite 7 + React 18 + TypeScript + TanStack Router + TanStack Query + shadcn-ui + Tailwind + recharts + **react-i18next(中/英)** |
 | 后端 | Go 1.26+ + Gin + 官方 [go-ovh](https://github.com/ovh/go-ovh) SDK |
 | 持久化 | SQLite(`modernc.org/sqlite` 纯 Go / `mattn/go-sqlite3` cgo 双 driver, build tag 自动选),凭据字段 AES-256-GCM 加密落盘 |
-| 通知 | Telegram Bot(长轮询,无需公网地址)+ 自定义 Webhook(钉钉 / 飞书 / Bark / 自建),多通道冗余 |
+| 通知 | Telegram Bot(长轮询,无需公网地址)+ 自定义 Webhook(钉钉 / 飞书 / Bark / 自建)+ SMTP 邮件,多通道冗余 |
 | 部署 | 单二进制(前端 //go:embed 进 Go 二进制) 或前后端分开跑 |
 
 ## 项目结构
@@ -87,7 +87,7 @@ OVH 独立服务器 / VPS / Eco 系列**抢购 + 监控 + 管理**控制台。
 │       ├── purchase/     # 下单流程
 │       ├── price/        # OVH cart 询价
 │       ├── ovh/          # 按 account_id 路由的多账户 client 工厂
-│       ├── notify/       # 多通道通知(Telegram / 自定义 Webhook)
+│       ├── notify/       # 多通道通知(Telegram / 自定义 Webhook / SMTP 邮件)
 │       ├── secret/       # 凭据落盘加密(AES-256-GCM)
 │       ├── updater/      # 在线更新:下载 / 校验 / 自替换 / 回滚
 │       └── ...
@@ -107,6 +107,18 @@ OVH 独立服务器 / VPS / Eco 系列**抢购 + 监控 + 管理**控制台。
 ### 方式 A：Docker
 
 本仓 `docker-compose.yml` 默认使用自己的版本镜像。升级时先按发布说明设置 `OVH_IMAGE`，备份数据和配套加密密钥、核对挂载及自动下单状态后，再运行 `docker compose pull && docker compose up -d`。不要直接覆盖已有实例的配置。
+
+### 发布镜像（维护者）
+
+上游的 `release.yml` 只在 `luodaoyi/ovh` 仓库跑，本仓用自己的 `.github/workflows/docker.yml` 发镜像：
+
+```bash
+git tag v0.4.42 && git push origin v0.4.42   # 标签必须和 VERSION 文件一致
+```
+
+也可以在 Actions 页手动跑（可填版本号，不填读 VERSION 文件）。产物是 `ghcr.io/skyfzl/ovh:<VERSION>` 和 `ghcr.io/skyfzl/ovh:latest`，amd64 + arm64 双架构，推完 workflow 还会校验 digest 和双架构。
+
+镜像默认是私有的：第一次推完去包设置里改成公开，不然部署机 `docker compose pull` 会报 denied；不想公开就部署机上 `docker login ghcr.io`。
 
 **数据全在 `/data` 这一个目录下**:SQLite 数据库、**数据库加密密钥**(`.env`)、缓存、日志。备份就备份这个目录。
 
@@ -199,7 +211,9 @@ TG_ALLOWED_USER_IDS=             # 群聊场景下允许下单的 user id, 逗�
 
 OVH 凭据**不放 env**,通过前端 OvhCredsGate / 设置页"OVH 账户" tab 录入,落 SQLite `ovh_accounts` 表(每个账户一行,独立 endpoint / AppKey / Secret / ConsumerKey / Zone),**加密存储**。`.gitignore` 默认拒绝所有 `.env` 入库。
 
-通知地址在设置页的「通知通道」里配,不走 env。Telegram 和自定义 Webhook 至少配一个 —— 只要还有一条能用,监控就继续跑。
+通知地址在设置页的「通知通道」里配,不走 env。Telegram、自定义 Webhook 和邮件至少配一个 —— 只要还有一条能用,监控就继续跑。
+
+邮件走 SMTP:587 端口用 STARTTLS(默认)、465 端口用隐式 TLS;25 端口不加密,只适合本机直连或测试。注意 OVH 服务器默认封锁 25 端口出站,直连发信发不出去,建议走外部邮箱中继(比如 Gmail,开应用专用密码做 SMTP 账号)。SMTP 密码和 Telegram Token 一样 AES-256-GCM 加密保存;不填用户名时不做 SMTP 认证。
 
 ## 主要功能
 
@@ -214,7 +228,7 @@ OVH 凭据**不放 env**,通过前端 OvhCredsGate / 设置页"OVH 账户" tab �
 | **三区支持(EU / US / CA)** | ✅ | 子公司归属、目录站点、`region` 取值、planCode 后缀、机房集合全部按区解析,不写死欧区 |
 | **实时库存直连** | ✅ | 目录页红绿点直连 OVH 公开可用性接口(按账户所在站点,60 秒新鲜期),不再依赖最长 2 小时旧的目录缓存;接口失败时回落静态并明示"库存未知",不冒充缺货 |
 | 抢购队列 | ✅ | 每机型 × 每机房 × 数量独立任务,可暂停/恢复,fail-fast 不退化到默认配置 |
-| 服务器补货监控 | ✅ | 订阅 planCode + 机房,状态变化推 Telegram,**检查间隔 5–3600 秒可配** |
+| 服务器补货监控 | ✅ | 订阅 planCode + 机房,状态变化推送到已配置的通知通道,**检查间隔 5–3600 秒可配** |
 | VPS 补货监控 | ✅ | 型号来自 OVH 实时目录(型号会整代下架,写死会让监控静默失效),区分 Linux / Windows,按子公司连对站点 |
 | 服务器自动下单 | ✅ | 监控触发,可指定下单账户;不指定则只通知 |
 | **VPS 自动下单** | ✅ | 同上,走 `/order/cart/{id}/vps`;系统在下单时选定,`region` 按站点解析 |
@@ -222,7 +236,7 @@ OVH 凭据**不放 env**,通过前端 OvhCredsGate / 设置页"OVH 账户" tab �
 | Telegram 文本下单 | ✅ | 5 种消息格式,`plancode [机房] [数量] [配置]` |
 | Telegram 一键下单按钮 | ✅ | 上架通知内嵌机房按钮,参数落库、**一次性 nonce**、防重放 |
 | Telegram 安全链 | ✅ | 发送者授权 → update_id 幂等 → 频率限制 → 一次性按钮 |
-| **多通道通知** | ✅ | Telegram + 自定义 Webhook,只要有一条能用监控就继续跑,全挂才停 |
+| **多通道通知** | ✅ | Telegram + 自定义 Webhook + SMTP 邮件,只要有一条能用监控就继续跑,全挂才停 |
 | **凭据落盘加密** | ✅ | AES-256-GCM,密钥首次启动自动生成写进 `.env`,老库自动迁移 |
 | **抢购耗时打点** | ✅ | 查库存 / 建车 / 绑车 / 加购 / 配置 / 选项 / 下单 逐段计时,回答"我慢在哪一步" |
 | 后端询价 | ✅ | `POST /api/servers/{planCode}/price`,走 OVH cart 真实询价 |
@@ -261,12 +275,12 @@ OVH 凭据**不放 env**,通过前端 OvhCredsGate / 设置页"OVH 账户" tab �
 - **后端询价兜底**:`POST /api/servers/{planCode}/price`(body `{datacenter, options}`,账户走 `?account=<id>`)。走 OVH cart 真实询价拿含税/不含税/币种,用于本地 catalog 算不出价(缺项 / OVH 改结构 / addon 在目标机房不可订购)时兜底,也给外部脚本一个不必复刻算价公式的入口
 
 ### 监控
-- **服务器补货**:订阅 planCode + DC 组合,状态变化推 Telegram。**自动下单可选指定账户**;不选只通知不下单
+- **服务器补货**:订阅 planCode + DC 组合,状态变化推送到已配置的通知通道。**自动下单可选指定账户**;不选只通知不下单
 - **检查间隔可配**:监控页「检查间隔」点一下就地改,合法区间 5-3600 秒(越界自动夹紧并回传实际生效值),落 `kv` 表重启保持。下限 5 秒是因为 OVH 可用性接口本身有缓存,更快只会撞限流
 - **VPS 补货**:同上,针对 OVH VPS 产品线(区分 Linux / Windows 镜像)。型号列表来自 **OVH 实时目录**而不是写死 —— VPS 型号会整代下架(2025 代已全线退出下单目录),盯着一个停售型号的订阅永远不会响,而症状只是"一直没货",看不出问题在哪。已有订阅指向停售型号的会标「已停售」
 - **VPS 自动下单**:补货时真的下单(`cart → assign → POST /vps → 必需配置 → checkout`)。系统(`vps_os`)是 VPS 下单时就要定的配置项,不是买完再装,所以放在订阅里选。只对"无货→有货"的跳变下单,抢到一台就停
 - **订阅可编辑**:服务器和 VPS 订阅都能改配置,**不重置库存状态和历史**。删了重建会清空 `LastStatus`,下一轮把"本来就有货"当成补货跳变,发一条根本没发生的通知外加真下单
-- **多通道通知**:Telegram + 自定义 Webhook。只要有一条通道可用监控就继续跑,全部挂掉才停 —— 以前 Telegram 一挂丢的不是一条消息,是整个监控
+- **多通道通知**:Telegram + 自定义 Webhook + SMTP 邮件。只要有一条通道可用监控就继续跑,全部挂掉才停 —— 以前 Telegram 一挂丢的不是一条消息,是整个监控
 - **历史时间线**:每个订阅完整变化记录
 
 ### 已购服务器管理
@@ -289,7 +303,7 @@ OVH 凭据**不放 env**,通过前端 OvhCredsGate / 设置页"OVH 账户" tab �
 
 | 表 | 用途 |
 |---|---|
-| `kv` | 单例配置(TG token / 通知 webhook 地址 / 服务器与 VPS 检查间隔 / 长轮询 offset 等非账户级配置),**其中的密钥字段加密存储** |
+| `kv` | 单例配置(TG token / 通知 webhook 地址 / SMTP 密码 / 服务器与 VPS 检查间隔 / 长轮询 offset 等非账户级配置),**其中的密钥字段加密存储** |
 | `ovh_accounts` | OVH 账户(独立 endpoint / AppKey / Secret / ConsumerKey / Zone / is_default),**三个凭据字段加密存储** |
 | `queue` | 抢购队列(`account_id` 关联) |
 | `history` | 抢购历史(`account_id` 关联) |

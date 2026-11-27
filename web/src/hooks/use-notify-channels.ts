@@ -59,7 +59,7 @@ export function useNotifyGate(): [boolean, string, boolean] {
  * 发一条测试通知到所有已配置的通道。
  *
  * 后端返回每条通道各自的结果，所以这里不做"成功/失败"的二元判断 ——
- * 两条通道配了、只有一条通得了，那既不是成功也不是失败，用户需要知道是哪条挂了。
+ * 多条通道配了、只有一部分通得了，那既不是成功也不是失败，用户需要知道是哪条挂了。
  */
 export function useTestNotification() {
   const qc = useQueryClient();

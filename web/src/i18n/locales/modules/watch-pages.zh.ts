@@ -124,7 +124,7 @@ export const watchPagesZh = {
     },
     notify: {
       noChannel: "没有可用的通知通道",
-      hint: "请先在设置页配置 Telegram 或自定义 Webhook,至少一条",
+      hint: "请先在设置页配置 Telegram、自定义 Webhook 或邮件，至少一条",
       goConfig: "去配置 →",
     },
     toast: {
@@ -256,7 +256,7 @@ export const watchPagesZh = {
     },
     notify: {
       noChannel: "没有可用的通知通道",
-      hint: "请先在设置页配置 Telegram 或自定义 Webhook,至少一条",
+      hint: "请先在设置页配置 Telegram、自定义 Webhook 或邮件，至少一条",
       goConfig: "去配置 →",
     },
     toast: {

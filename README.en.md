@@ -65,7 +65,7 @@ The editor preserves plain-text paragraphs and line breaks. Add attachments thro
 | Frontend | Vite 7 + React 18 + TypeScript + TanStack Router + TanStack Query + shadcn-ui + Tailwind + recharts + **react-i18next (zh/en)** |
 | Backend | Go 1.26+ + Gin + the official [go-ovh](https://github.com/ovh/go-ovh) SDK |
 | Persistence | SQLite (`modernc.org/sqlite` pure-Go / `mattn/go-sqlite3` cgo dual drivers, auto-selected via build tag); credential fields encrypted at rest with AES-256-GCM |
-| Notifications | Telegram Bot (long polling, no public endpoint needed) + custom webhooks (DingTalk / Feishu / Bark / self-hosted), multi-channel redundancy |
+| Notifications | Telegram Bot (long polling, no public endpoint needed) + custom webhooks (DingTalk / Feishu / Bark / self-hosted) + SMTP email, multi-channel redundancy |
 | Deployment | Single binary (frontend embedded into the Go binary via //go:embed), or run frontend and backend separately |
 
 ## Project Structure
@@ -85,7 +85,7 @@ The editor preserves plain-text paragraphs and line breaks. Add attachments thro
 │       ├── purchase/     # ordering flow
 │       ├── price/        # OVH cart price quoting
 │       ├── ovh/          # multi-account client factory routed by account_id
-│       ├── notify/       # multi-channel notifications (Telegram / custom webhooks)
+│       ├── notify/       # multi-channel notifications (Telegram / custom webhooks / SMTP email)
 │       ├── secret/       # at-rest credential encryption (AES-256-GCM)
 │       ├── updater/      # in-place updates: download / verify / self-replace / rollback
 │       └── ...
@@ -105,6 +105,18 @@ See [server/README.md](server/README.md) for detailed backend documentation.
 ### Option A: Docker
 
 The fork's `docker-compose.yml` uses its own versioned image by default. To upgrade, set `OVH_IMAGE` according to the release notes, back up the data and corresponding encryption key, and confirm mounts and automatic ordering state before running `docker compose pull && docker compose up -d`. Do not overwrite an existing installation's configuration.
+
+### Publishing images (maintainers)
+
+Upstream `release.yml` only runs on the `luodaoyi/ovh` repository; this fork publishes images with its own `.github/workflows/docker.yml`:
+
+```bash
+git tag v0.4.42 && git push origin v0.4.42   # the tag must match the VERSION file
+```
+
+You can also run it manually from the Actions tab (optional version input, defaults to the VERSION file). It publishes `ghcr.io/skyfzl/ovh:<VERSION>` and `ghcr.io/skyfzl/ovh:latest` for linux/amd64 and linux/arm64, and verifies the published digest and both architectures afterwards.
+
+Images are private by default: after the first push, flip the package to public in its settings, otherwise `docker compose pull` on the deployment host fails with denied; if you'd rather keep it private, run `docker login ghcr.io` on the host instead.
 
 **All data lives under the single `/data` directory**: the SQLite database, the **database encryption key** (`.env`), caches, and logs. Back up that directory and you have everything.
 
@@ -191,7 +203,9 @@ TG_ALLOWED_USER_IDS=             # user ids allowed to order from group chats, c
 
 OVH credentials do **not** go in env vars — they're entered through the frontend OvhCredsGate / the "OVH Accounts" settings tab into the SQLite `ovh_accounts` table (one row per account with independent endpoint / AppKey / Secret / ConsumerKey / Zone), **stored encrypted**. `.gitignore` rejects all `.env` files from the repo by default.
 
-Notification endpoints are configured in the settings page under "Notification Channels", not via env. Configure at least one of Telegram / custom webhook — as long as one channel works, monitoring keeps running.
+Notification endpoints are configured in the settings page under "Notification Channels", not via env. Configure at least one of Telegram, a custom webhook, or email — as long as one channel works, monitoring keeps running.
+
+Email goes out over SMTP: port 587 uses STARTTLS (default), port 465 uses implicit TLS; port 25 is unencrypted and only fits local delivery or testing. Note OVH servers block outbound port 25 by default, so direct delivery won't work — use an external mail relay instead (e.g. Gmail with an app password as the SMTP credential). The SMTP password is encrypted at rest with AES-256-GCM, like the Telegram token; leaving the username empty disables SMTP authentication.
 
 ## Main Features
 
@@ -206,7 +220,7 @@ Notification endpoints are configured in the settings page under "Notification C
 | **Three-region support (EU / US / CA)** | ✅ | Subsidiary mapping, catalog site, `region` values, planCode suffixes, datacenter sets all resolved per region — never hardcoded to EU |
 | **Live stock, direct** | ✅ | Catalog page dots hit OVH's public availability endpoint directly (per the account's site, 60-second freshness) instead of catalog data that can be up to 2 hours stale; falls back to static data with an explicit "stock unknown" notice — never masquerading as out-of-stock |
 | Sniping queue | ✅ | Independent tasks per model × datacenter × quantity; pause/resume; fail-fast, never degrades to default config |
-| Server restock monitoring | ✅ | Subscribe to planCode + datacenter, Telegram push on state change, **check interval configurable 5–3600 s** |
+| Server restock monitoring | ✅ | Subscribe to planCode + datacenter, state changes push to the configured notification channels, **check interval configurable 5–3600 s** |
 | VPS restock monitoring | ✅ | Models come from OVH's live catalog (models get retired whole generations at a time; a hardcoded list would silently stop working), Linux / Windows distinction, correct site per subsidiary |
 | Server auto-order | ✅ | Triggered by monitoring; ordering account optional — without one it only notifies |
 | **VPS auto-order** | ✅ | Same, via `/order/cart/{id}/vps`; OS chosen at order time, `region` resolved per site |
@@ -214,7 +228,7 @@ Notification endpoints are configured in the settings page under "Notification C
 | Telegram text ordering | ✅ | 5 message formats, `plancode [datacenter] [qty] [options]` |
 | Telegram one-click order buttons | ✅ | Inline datacenter buttons inside stock notifications; parameters persisted, **one-time nonce**, replay-proof |
 | Telegram security chain | ✅ | Sender authorization → update_id idempotency → rate limiting → one-time buttons |
-| **Multi-channel notifications** | ✅ | Telegram + custom webhooks; monitoring keeps running while any one channel works |
+| **Multi-channel notifications** | ✅ | Telegram + custom webhooks + SMTP email; monitoring keeps running while any one channel works |
 | **Encrypted credentials at rest** | ✅ | AES-256-GCM; key auto-generated on first start into `.env`; old databases migrated automatically |
 | **Sniping timing breakdown** | ✅ | Per-phase timing across stock check / cart / assign / item / options / configuration / checkout — answers "which step am I slow at" |
 | Backend price quoting | ✅ | `POST /api/servers/{planCode}/price`, real quotes via the OVH cart |
@@ -252,12 +266,12 @@ Notification endpoints are configured in the settings page under "Notification C
 - **Backend quoting fallback**: `POST /api/servers/{planCode}/price` (body `{datacenter, options}`, account via `?account=<id>`). Real OVH cart quotes returning tax-inclusive / tax-exclusive / currency — used when local catalog math fails (missing items / OVH schema changes / addon unavailable in the target DC) and as an entry point for external scripts that shouldn't have to replicate the price formula
 
 ### Monitoring
-- **Server restock**: subscribe to planCode + DC combinations; state changes push to Telegram. **Auto-order can target a specific account**; without one, notify-only
+- **Server restock**: subscribe to planCode + DC combinations; state changes push to the configured notification channels. **Auto-order can target a specific account**; without one, notify-only
 - **Configurable check interval**: edit in place on the monitoring page; valid range 5–3600 seconds (out-of-range values are clamped and the effective value reported), persisted in the `kv` table across restarts. The 5-second floor exists because OVH's availability API itself is cached — faster just hits rate limits
 - **VPS restock**: same, for the OVH VPS line (Linux / Windows images distinguished). Model lists come from the **live OVH catalog**, not hardcoded — VPS models get retired whole generations at a time (the 2025 generation has fully left the orderable catalog); a subscription watching a discontinued model never fires and the only symptom is "always out of stock". Existing subscriptions pointing at discontinued models are flagged
 - **VPS auto-order**: actually orders on restock (`cart → assign → POST /vps → required config → checkout`). The OS (`vps_os`) is an order-time configuration, not something you pick after purchase, hence it's in the subscription. Orders only on the "out → in" transition and stops after one success
 - **Editable subscriptions**: both server and VPS subscriptions can be edited **without resetting stock state or history**. Delete-and-recreate clears `LastStatus`; the next round would read "was in stock all along" as a restock transition and fire a notification (plus a real order) for something that never happened
-- **Multi-channel notifications**: Telegram + custom webhooks. Monitoring keeps running while any one channel works; it only stops when all are down — previously a Telegram outage lost you more than messages, it lost the whole monitor
+- **Multi-channel notifications**: Telegram + custom webhooks + SMTP email. Monitoring keeps running while any one channel works; it only stops when all are down — previously a Telegram outage lost you more than messages, it lost the whole monitor
 - **History timeline**: complete change log per subscription
 
 ### Purchased Server Management
@@ -280,7 +294,7 @@ All business data lives in SQLite (`data/sniper.db`), 11 tables:
 
 | Table | Purpose |
 |---|---|
-| `kv` | Singleton config (TG token / notification webhook URLs / server & VPS check intervals / long-poll offset and other non-account config), **secret fields encrypted at rest** |
+| `kv` | Singleton config (TG token / notification webhook URLs / SMTP password / server & VPS check intervals / long-poll offset and other non-account config), **secret fields encrypted at rest** |
 | `ovh_accounts` | OVH accounts (independent endpoint / AppKey / Secret / ConsumerKey / Zone / is_default), **the three credential fields encrypted** |
 | `queue` | Sniping queue (`account_id` FK) |
 | `history` | Order history (`account_id` FK) |

@@ -128,7 +128,7 @@ const pack: WatchPagesPack = {
     },
     notify: {
       noChannel: "No notification channel available",
-      hint: "Configure Telegram or a custom webhook in Settings first — at least one",
+      hint: "Configure Telegram, a custom webhook, or email in Settings first — at least one",
       goConfig: "Configure →",
     },
     toast: {
@@ -262,7 +262,7 @@ const pack: WatchPagesPack = {
     },
     notify: {
       noChannel: "No notification channel available",
-      hint: "Configure Telegram or a custom webhook in Settings first — at least one",
+      hint: "Configure Telegram, a custom webhook, or email in Settings first — at least one",
       goConfig: "Configure →",
     },
     toast: {

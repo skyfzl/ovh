@@ -421,7 +421,7 @@ function NotifySection({
   set,
 }: {
   form: SettingsConfig;
-  set: (k: keyof SettingsConfig, v: string) => void;
+  set: <K extends keyof SettingsConfig>(k: K, v: SettingsConfig[K]) => void;
 }) {
   const { t } = useTranslation();
   const channels = useNotifyChannels(true);
@@ -494,6 +494,78 @@ function NotifySection({
           {t("settings.notify.webhookHintPost")}
         </p>
       </Field>
+
+      <div className="pt-1">
+        <h3 className="text-[13px] font-medium mb-2">{t("settings.notify.emailTitle")}</h3>
+        <div className="space-y-3">
+          <Field label={t("settings.notify.emailHostLabel")}>
+            <Input
+              value={form.emailSmtpHost || ""}
+              onChange={(e) => set("emailSmtpHost", e.target.value)}
+              placeholder={t("settings.notify.emailHostPlaceholder")}
+            />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={t("settings.notify.emailPortLabel")}>
+              <Input
+                type="text"
+                inputMode="numeric"
+                value={form.emailSmtpPort === undefined ? "" : String(form.emailSmtpPort)}
+                placeholder={t("settings.notify.emailPortPlaceholder")}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "") return set("emailSmtpPort", undefined);
+                  if (/^\d+$/.test(v)) set("emailSmtpPort", Number(v));
+                }}
+              />
+            </Field>
+            <Field label={t("settings.notify.emailSecurityLabel")}>
+              <Select value={form.emailSecurity || "starttls"} onValueChange={(v) => set("emailSecurity", v)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="starttls">{t("settings.notify.emailSecurityStarttls")}</SelectItem>
+                  <SelectItem value="tls">{t("settings.notify.emailSecurityTls")}</SelectItem>
+                  <SelectItem value="none">{t("settings.notify.emailSecurityNone")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+
+          <Field label={t("settings.notify.emailUserLabel")}>
+            <Input
+              value={form.emailSmtpUser || ""}
+              onChange={(e) => set("emailSmtpUser", e.target.value)}
+              placeholder={t("settings.notify.emailUserPlaceholder")}
+            />
+          </Field>
+          <Field label={t("settings.notify.emailPassLabel")}>
+            <Input
+              type="password"
+              value={form.emailSmtpPass || ""}
+              onChange={(e) => set("emailSmtpPass", e.target.value)}
+              placeholder="••••••••"
+            />
+          </Field>
+          <Field label={t("settings.notify.emailFromLabel")}>
+            <Input
+              value={form.emailFrom || ""}
+              onChange={(e) => set("emailFrom", e.target.value)}
+              placeholder={t("settings.notify.emailFromPlaceholder")}
+            />
+          </Field>
+          <Field label={t("settings.notify.emailToLabel")}>
+            <Input
+              value={form.emailTo || ""}
+              onChange={(e) => set("emailTo", e.target.value)}
+              placeholder={t("settings.notify.emailToPlaceholder")}
+            />
+          </Field>
+          <p className="text-[11px] text-muted-foreground">
+            {t("settings.notify.emailHintPre")}<b>{t("settings.notify.emailHintBold")}</b>{t("settings.notify.emailHintPost")}
+          </p>
+        </div>
+      </div>
 
       <div>
         <Button

@@ -1,11 +1,12 @@
 // Package notify 把通知发到所有已配置的通道。
 //
-// 为什么要有第二条通道:补货监控的全部价值就是"有货的那一刻你能收到消息"。
+// 为什么要有第二条、第三条通道:补货监控的全部价值就是"有货的那一刻你能收到消息"。
 // 而在此之前,Telegram 是唯一通道,并且监控在 Telegram 校验失败时会**自动停止**——
 // 也就是说 TG bot 被封、token 失效、机器连不上 api.telegram.org 这几种情况下,
 // 用户不是"少收一条通知",而是整个监控停摆,且只有翻日志才知道。
 //
 // 现在只要还有一条通道可用,监控就继续跑;全部通道都不可用才停。
+// 三条通道:Telegram、自定义 Webhook、SMTP 邮件。
 package notify
 
 import (
@@ -61,6 +62,7 @@ func BroadcastWithStatus(state *app.State, message string, replyMarkup map[strin
 	cfg := state.Config.Get()
 	tg := Channel{Name: "Telegram", Configured: strings.TrimSpace(cfg.TgToken) != "" && strings.TrimSpace(cfg.TgChatID) != ""}
 	wh := Channel{Name: "Webhook", Configured: strings.TrimSpace(cfg.NotifyWebhookURL) != ""}
+	em := Channel{Name: "Email", Configured: emailConfigured(cfg)}
 	if tg.Configured {
 		if telegram.SendMessage(state, message, replyMarkup) {
 			delivered++
@@ -78,10 +80,19 @@ func BroadcastWithStatus(state *app.State, message string, replyMarkup map[strin
 			wh.OK = true
 		}
 	}
-	if delivered == 0 {
-		state.Logger.Error("这条通知一个通道都没送达,请检查 Telegram / Webhook 配置", "notify")
+	if em.Configured {
+		if err := sendEmail(state, message); err != nil {
+			em.Detail = err.Error()
+			state.Logger.Warn("邮件通知发送失败: "+err.Error(), "notify")
+		} else {
+			delivered++
+			em.OK = true
+		}
 	}
-	return delivered, []Channel{tg, wh}
+	if delivered == 0 {
+		state.Logger.Error("这条通知一个通道都没送达,请检查 Telegram / Webhook / Email 配置", "notify")
+	}
+	return delivered, []Channel{tg, wh, em}
 }
 
 // sendWebhook 发文本消息,同时检查 HTTP 状态和常见的业务状态码。
@@ -180,9 +191,10 @@ func sendWebhook(webhookURL, message string) error {
 
 // Status 逐个通道体检。verifyRemote=true 时会真的去调远端(Telegram getMe / getChat),
 // 只想知道"配没配"就传 false —— 监控循环里每轮都调远端会白白打 API。
+// 邮件通道的体检只做到连接 + EHLO + 按需 STARTTLS + 按需认证,不发真邮件。
 func Status(state *app.State, verifyRemote bool) []Channel {
 	cfg := state.Config.Get()
-	out := make([]Channel, 0, 2)
+	out := make([]Channel, 0, 3)
 
 	tg := Channel{Name: "Telegram"}
 	tg.Configured = strings.TrimSpace(cfg.TgToken) != "" && strings.TrimSpace(cfg.TgChatID) != ""
@@ -216,6 +228,20 @@ func Status(state *app.State, verifyRemote bool) []Channel {
 	}
 	out = append(out, wh)
 
+	em := Channel{Name: "Email"}
+	em.Configured = emailConfigured(cfg)
+	if em.Configured {
+		if verifyRemote {
+			ok, reason := verifyEmail(state)
+			em.OK, em.Detail = ok, reason
+		} else {
+			em.OK = true
+		}
+	} else {
+		em.Detail = "未配置"
+	}
+	out = append(out, em)
+
 	return out
 }
 
@@ -233,7 +259,7 @@ func AnyAvailable(state *app.State, verifyRemote bool) (bool, string) {
 		}
 	}
 	if len(reasons) == 0 {
-		return false, "没有配置任何通知通道(Telegram / Webhook)"
+		return false, "没有配置任何通知通道(Telegram / Webhook / Email)"
 	}
 	return false, strings.Join(reasons, "; ")
 }

@@ -117,7 +117,7 @@ export const commonLayerZh = {
       channelLine: "{{name}}: {{detail}}",
       channelUnavailable: "不可用",
       channelSeparator: "；",
-      noChannelConfigured: "还没有配置任何通知通道（Telegram / Webhook 至少配一个）",
+      noChannelConfigured: "还没有配置任何通知通道（Telegram / Webhook / 邮件至少配一个）",
       noneDelivered: "一条都没发出去",
       partialDelivered: "{{delivered}} 条已送达，但 {{names}} 失败：{{reasons}}",
       nameSeparator: "、",

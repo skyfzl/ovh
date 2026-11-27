@@ -40,7 +40,7 @@ func TestNotificationUsesActualDeliveryWithoutSecondWebhook(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != tc.status || result.Delivered != tc.delivered || len(result.Channels) != 2 || result.Channels[1].OK != tc.ok || !result.Channels[1].Configured {
+			if response.Code != tc.status || result.Delivered != tc.delivered || len(result.Channels) != 3 || result.Channels[1].OK != tc.ok || !result.Channels[1].Configured {
 				t.Fatalf("incorrect delivery result: %d %+v", response.Code, result)
 			}
 			if !tc.ok && !strings.Contains(result.Channels[1].Detail, "19002") {

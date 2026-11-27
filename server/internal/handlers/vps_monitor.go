@@ -83,7 +83,7 @@ func AddVPSSubscription(state *app.State) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// VPS 监控同样要求 TG 通知可用
 		if ok, reason := notify.AnyAvailable(state, true); !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook 至少配一个):" + reason})
+			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "没有可用的通知通道(Telegram / Webhook / 邮件至少配一个):" + reason})
 			return
 		}
 		var body struct {

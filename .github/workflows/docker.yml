@@ -1,0 +1,142 @@
+name: Docker
+
+# 给 fork 用的镜像发布：打 v* 标签或手动跑，编出镜像推到 GHCR。
+#
+# 为什么不直接用 release.yml：它第一道门就是
+# `github.repository == 'luodaoyi/ovh'`，在这个 fork 上永远跑不起来，
+# 而且它还负责二进制打包和 GitHub Release，太重了。
+# 这个 workflow 只干一件事 —— 编镜像、推镜像。
+#
+# 用法：
+#   git tag v0.4.42 && git push origin v0.4.42   # 标签必须和 VERSION 文件一致
+#   或 Actions 页手动跑（可填版本号，不填读 VERSION 文件）
+#
+# 产物：ghcr.io/skyfzl/ovh:<VERSION> 和 ghcr.io/skyfzl/ovh:latest。
+# 镜像默认是私有的：第一次推完去包设置里改成公开，
+# 不然 fzl 上 docker compose pull 会报 denied；不想公开就 fzl 上 docker login ghcr.io。
+# 部署：.env 里 OVH_IMAGE=ghcr.io/skyfzl/ovh:0.4.42，然后 docker compose pull && docker compose up -d。
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不填则读 VERSION 文件，如 0.4.42）'
+        required: false
+        type: string
+      tag_latest:
+        description: '同时打 latest 标签'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-push
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
+      anonymous-pull: ${{ steps.anonymous.outputs.status }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - id: version
+        name: 确定版本号（标签必须和 VERSION 文件一致）
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TAG_LATEST: ${{ inputs.tag_latest }}
+        run: |
+          set -euo pipefail
+          file_version="$(tr -d '[:space:]' < VERSION)"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$file_version" != "$version" ]]; then
+              echo "::error::标签 $GITHUB_REF_NAME 与 VERSION 文件 ($file_version) 不一致，先把 VERSION 改成 $version 再打标签"
+              exit 1
+            fi
+            tag_latest=true
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            version="$INPUT_VERSION"
+            tag_latest="$INPUT_TAG_LATEST"
+          else
+            version="$file_version"
+            tag_latest="$INPUT_TAG_LATEST"
+          fi
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            { echo "::error::版本号不合法: $version"; exit 1; }
+          image="ghcr.io/${GITHUB_REPOSITORY}"
+          tags="$image:$version"
+          if [[ "${tag_latest:-true}" == "true" ]]; then
+            tags="$tags,$image:latest"
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'tags=%s\n' "$tags" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 校验已发布镜像的 digest 和双架构
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          inspect="$(docker buildx imagetools inspect "$IMAGE:$VERSION")"
+          [[ "$(awk '/^Digest:/ {print $2; exit}' <<< "$inspect")" == "$DIGEST" ]]
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+
+      - id: anonymous
+        name: 检查镜像无需登录是否拉得到（包改公开后才通过，只做提示）
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          status=unverified
+          if token="$(curl -fsS --max-time 15 "https://ghcr.io/token?service=ghcr.io&scope=repository:${GITHUB_REPOSITORY}:pull" | jq -er .token)" &&
+             headers="$(curl -fsSI --max-time 15 -H "Authorization: Bearer $token" \
+               -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+               "https://ghcr.io/v2/${GITHUB_REPOSITORY}/manifests/$VERSION")" &&
+             [[ "$(tr -d '\r' <<< "$headers" | awk 'tolower($1) == "docker-content-digest:" {print $2; exit}')" == "$DIGEST" ]]; then
+            status=verified
+          fi
+          printf 'status=%s\n' "$status" >> "$GITHUB_OUTPUT"

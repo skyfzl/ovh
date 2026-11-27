@@ -19,6 +19,20 @@ type Config struct {
 	// 补货监控的全部价值就是"有货那一刻你能收到消息",单通道意味着 Telegram 一挂就全盲。
 	NotifyWebhookURL string `json:"notifyWebhookUrl,omitempty"`
 
+	// EmailSMTP* 第三条通知通道:SMTP 邮件。
+	// 算"已配置"当且仅当 host、from、to 都非空;user 为空时不做 SMTP 认证
+	// (本机直连 / 匿名中继)。EmailSMTPPass 和 TgToken 一样加密落盘。
+	// EmailTo 多个收件人用逗号分隔。
+	EmailSMTPHost string `json:"emailSmtpHost,omitempty"`
+	EmailSMTPPort int    `json:"emailSmtpPort,omitempty"`
+	EmailSMTPUser string `json:"emailSmtpUser,omitempty"`
+	EmailSMTPPass string `json:"emailSmtpPass,omitempty"`
+	EmailFrom     string `json:"emailFrom,omitempty"`
+	EmailTo       string `json:"emailTo,omitempty"`
+	// EmailSecurity 加密方式:"starttls"(587,先明文 EHLO 再 STARTTLS) |
+	// "tls"(465,隐式 TLS) | "none"(25/本机直连,主要给测试用)。默认 starttls。
+	EmailSecurity string `json:"emailSecurity,omitempty"`
+
 	// DefaultRetryInterval 新建抢购任务的默认重试间隔(秒)。
 	// 网页弹窗、TG /buy、上架通知里的一键下单按钮不显式指定时都用它。
 	// 以前四条入队路径各写各的(30 / 30 / 30,前端弹窗还显示 60),用户既改不了也对不上。
@@ -86,6 +100,10 @@ func DefaultConfig() Config {
 		Zone:                    "IE",
 		DefaultRetryInterval:    DefaultTaskRetryInterval,
 		QuickOrderRetryInterval: DefaultQuickRetryInterval,
+		// 邮件通道的默认端口/加密方式跟默认值一致:587 + STARTTLS。
+		// host/from/to 为空时通道仍算未配置,这两个默认值不会让它"被配上"。
+		EmailSMTPPort: 587,
+		EmailSecurity: "starttls",
 	}
 }
 

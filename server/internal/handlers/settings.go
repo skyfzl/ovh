@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 
@@ -46,6 +47,56 @@ func SaveSettings(state *app.State) gin.HandlerFunc {
 			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 				c.JSON(http.StatusBadRequest, gin.H{"status": "error",
 					"message": "通知 Webhook 地址不合法,必须是完整的 http:// 或 https:// 地址", "code": "E3CAC8031"})
+				return
+			}
+		}
+
+		// 邮件通知:去空白;加密方式没填默认 starttls,端口没填默认 587。
+		newCfg.EmailSMTPHost = strings.TrimSpace(newCfg.EmailSMTPHost)
+		newCfg.EmailSMTPUser = strings.TrimSpace(newCfg.EmailSMTPUser)
+		newCfg.EmailSMTPPass = strings.TrimSpace(newCfg.EmailSMTPPass)
+		newCfg.EmailFrom = strings.TrimSpace(newCfg.EmailFrom)
+		newCfg.EmailTo = strings.TrimSpace(newCfg.EmailTo)
+		newCfg.EmailSecurity = strings.TrimSpace(newCfg.EmailSecurity)
+		if newCfg.EmailSecurity == "" {
+			newCfg.EmailSecurity = "starttls"
+		}
+		if newCfg.EmailSMTPPort == 0 {
+			newCfg.EmailSMTPPort = 587
+		}
+		// 填了其中任何一项就算想配邮件通道 —— 配一半也挡下来,别等到真有货那一刻才发现发不出去。
+		if newCfg.EmailSMTPHost != "" || newCfg.EmailFrom != "" || newCfg.EmailTo != "" {
+			if newCfg.EmailSMTPHost == "" || newCfg.EmailFrom == "" || newCfg.EmailTo == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"status": "error",
+					"message": "邮件通知需要同时填写 SMTP 服务器、发件人和收件人", "code": "E9F21A7C3"})
+				return
+			}
+			if newCfg.EmailSMTPPort < 1 || newCfg.EmailSMTPPort > 65535 {
+				c.JSON(http.StatusBadRequest, gin.H{"status": "error",
+					"message": "SMTP 端口必须在 1-65535 之间", "code": "E9F21B8D4"})
+				return
+			}
+			if _, err := mail.ParseAddress(newCfg.EmailFrom); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"status": "error",
+					"message": "发件人邮箱格式不正确", "code": "E9F21C9E5"})
+				return
+			}
+			for _, part := range strings.Split(newCfg.EmailTo, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if _, err := mail.ParseAddress(part); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"status": "error",
+						"message": "收件人邮箱格式不正确:" + part, "code": "E9F21DAF6"})
+					return
+				}
+			}
+			switch newCfg.EmailSecurity {
+			case "starttls", "tls", "none":
+			default:
+				c.JSON(http.StatusBadRequest, gin.H{"status": "error",
+					"message": "邮件加密方式只能是 starttls、tls 或 none", "code": "E9F21EB07"})
 				return
 			}
 		}

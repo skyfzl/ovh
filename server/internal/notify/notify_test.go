@@ -1,13 +1,19 @@
 package notify
 
 import (
+	"bufio"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ovh-buy/server/internal/app"
@@ -212,10 +218,386 @@ func TestWebhookBusinessErrorNotCountedAsDelivered(t *testing.T) {
 	state := testState(t)
 	state.Config.Set(types.Config{NotifyWebhookURL: srv.URL})
 	delivered, channels := BroadcastWithStatus(state, "测试", nil)
-	if delivered != 0 || len(channels) != 2 || channels[1].OK || !strings.Contains(channels[1].Detail, "19002") {
+	if delivered != 0 || len(channels) != 3 || channels[1].OK || !strings.Contains(channels[1].Detail, "19002") {
 		t.Fatalf("false success: %d %+v", delivered, channels)
 	}
 	if ok, reason := AnyAvailable(state, true); ok || !strings.Contains(reason, "19002") {
 		t.Fatalf("false healthy: %v %s", ok, reason)
+	}
+}
+
+// ─── SMTP 邮件通道 ───────────────────────────────────────────────────────────
+
+// fakeSMTP 一个只会说 SMTP 的本地假服务器:EHLO/HELO、AUTH PLAIN、MAIL FROM、
+// RCPT TO、DATA、QUIT。真实网络一概不碰,测试全程只在 127.0.0.1 上。
+type fakeSMTP struct {
+	t  *testing.T
+	ln net.Listener
+	mu sync.Mutex
+	// messages 收到的每封邮件原文(DATA 段)
+	messages []string
+	// auths 收到的每次 AUTH PLAIN 解码后的 "\0user\0pass"
+	auths []string
+	// rejectRecipient 这个收件人回 550(其余 250),用来测"收件人被拒"
+	rejectRecipient string
+	// advertiseSTARTTLS 为 false 时 EHLO 不报 STARTTLS,用来测 starttls 模式的报错
+	advertiseSTARTTLS bool
+}
+
+func newFakeSMTP(t *testing.T) *fakeSMTP {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("假 SMTP 监听失败: %v", err)
+	}
+	f := &fakeSMTP{t: t, ln: ln, advertiseSTARTTLS: true}
+	go f.serve()
+	t.Cleanup(func() { ln.Close() })
+	return f
+}
+
+func (f *fakeSMTP) addr() string { return f.ln.Addr().String() }
+
+func (f *fakeSMTP) host() string {
+	h, _, _ := net.SplitHostPort(f.addr())
+	return h
+}
+
+func (f *fakeSMTP) port() int {
+	_, p, _ := net.SplitHostPort(f.addr())
+	n, _ := strconv.Atoi(p)
+	return n
+}
+
+func (f *fakeSMTP) serve() {
+	for {
+		conn, err := f.ln.Accept()
+		if err != nil {
+			return
+		}
+		go f.handle(conn)
+	}
+}
+
+// setRejectRecipient / setAdvertiseSTARTTLS 测试开始前改行为,走锁改 ——
+// 处理连接的 goroutine 读的是同一把锁,避免 -race 误报。
+func (f *fakeSMTP) setRejectRecipient(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rejectRecipient = s
+}
+
+func (f *fakeSMTP) setAdvertiseSTARTTLS(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.advertiseSTARTTLS = v
+}
+
+func (f *fakeSMTP) handle(conn net.Conn) {
+	defer conn.Close()
+	f.mu.Lock()
+	advertiseSTARTTLS := f.advertiseSTARTTLS
+	rejectRecipient := f.rejectRecipient
+	f.mu.Unlock()
+	r := bufio.NewReader(conn)
+	w := bufio.NewWriter(conn)
+	write := func(s string) {
+		fmt.Fprint(w, s)
+		w.Flush()
+	}
+	write("220 localhost Fake SMTP\r\n")
+	var data strings.Builder
+	inData := false
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if inData {
+			if line == "." {
+				inData = false
+				f.mu.Lock()
+				f.messages = append(f.messages, data.String())
+				f.mu.Unlock()
+				data.Reset()
+				write("250 OK\r\n")
+			} else {
+				data.WriteString(line + "\n")
+			}
+			continue
+		}
+		cmd := strings.ToUpper(line)
+		switch {
+		case strings.HasPrefix(cmd, "EHLO") || strings.HasPrefix(cmd, "HELO"):
+			write("250-localhost\r\n")
+			if advertiseSTARTTLS {
+				write("250-STARTTLS\r\n")
+			}
+			write("250 AUTH PLAIN LOGIN\r\n")
+		case strings.HasPrefix(cmd, "AUTH PLAIN"):
+			// AUTH PLAIN [base64] 或 AUTH PLAIN 后再发一行 base64
+			parts := strings.Fields(line)
+			var payload string
+			if len(parts) >= 3 {
+				payload = parts[2]
+			} else {
+				write("334 \r\n")
+				resp, err := r.ReadString('\n')
+				if err != nil {
+					return
+				}
+				payload = strings.TrimSpace(resp)
+			}
+			raw, err := base64.StdEncoding.DecodeString(payload)
+			if err != nil {
+				write("535 invalid auth\r\n")
+				continue
+			}
+			f.mu.Lock()
+			f.auths = append(f.auths, string(raw))
+			f.mu.Unlock()
+			write("235 OK\r\n")
+		case strings.HasPrefix(cmd, "MAIL FROM:"):
+			write("250 OK\r\n")
+		case strings.HasPrefix(cmd, "RCPT TO:"):
+			if rejectRecipient != "" && strings.Contains(strings.ToLower(line), strings.ToLower(rejectRecipient)) {
+				write("550 no such user\r\n")
+			} else {
+				write("250 OK\r\n")
+			}
+		case cmd == "DATA":
+			write("354 end with <CR><LF>.<CR><LF>\r\n")
+			inData = true
+		case cmd == "RSET":
+			write("250 OK\r\n")
+		case cmd == "QUIT":
+			write("221 bye\r\n")
+			return
+		default:
+			write("500 unknown command\r\n")
+		}
+	}
+}
+
+func (f *fakeSMTP) gotMessages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.messages...)
+}
+
+func (f *fakeSMTP) gotAuths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.auths...)
+}
+
+// emailTestState 配好邮件通道的 state,指着假服务器。
+func emailTestState(t *testing.T, f *fakeSMTP, security, user, pass, from, to string) *app.State {
+	t.Helper()
+	state := testState(t)
+	state.Config.Set(types.Config{
+		EmailSMTPHost: f.host(),
+		EmailSMTPPort: f.port(),
+		EmailSMTPUser: user,
+		EmailSMTPPass: pass,
+		EmailFrom:     from,
+		EmailTo:       to,
+		EmailSecurity: security,
+	})
+	return state
+}
+
+// 无认证 plain 发送成功:邮件要完整到达,头和正文都要对。
+// 主题含中文,必须是 RFC 2047 编码过,收到方才能正确显示。
+func TestEmailSendPlainNoAuth(t *testing.T) {
+	f := newFakeSMTP(t)
+	state := emailTestState(t, f, "none", "", "", "sender@example.com", "receiver@example.com")
+
+	if err := sendEmail(state, "🎉 VPS补货通知\n机房 GRA 有货了"); err != nil {
+		t.Fatalf("发送失败: %v", err)
+	}
+	msgs := f.gotMessages()
+	if len(msgs) != 1 {
+		t.Fatalf("应该收到 1 封邮件,实际 %d", len(msgs))
+	}
+	msg := msgs[0]
+	for _, want := range []string{
+		"From: sender@example.com",
+		"To: receiver@example.com",
+		"Content-Type: text/plain; charset=\"UTF-8\"",
+		"MIME-Version: 1.0",
+		"机房 GRA 有货了",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("邮件里缺 %q,实际:\n%s", want, msg)
+		}
+	}
+	// 主题必须是编码后的"OVH 控制台: 🎉 VPS补货通知"(Go 的 BEncoding 输出小写 utf-8/b)
+	subject := ""
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Subject: ") {
+			subject = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Subject: "))
+		}
+	}
+	lower := strings.ToLower(subject)
+	if !strings.HasPrefix(lower, "=?utf-8?b?") {
+		t.Fatalf("中文主题应该用 RFC 2047 编码,实际 %q", subject)
+	}
+	enc := strings.TrimSuffix(subject[len("=?utf-8?b?"):], "?=")
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil || string(raw) != "OVH 控制台: 🎉 VPS补货通知" {
+		t.Errorf("主题解码不对: %q, err=%v", string(raw), err)
+	}
+}
+
+// 带认证发送成功:假服务器要看到 AUTH PLAIN 里正确的用户名和密码。
+func TestEmailSendWithAuth(t *testing.T) {
+	f := newFakeSMTP(t)
+	state := emailTestState(t, f, "none", "alice", "s3cret", "sender@example.com", "receiver@example.com")
+
+	if err := sendEmail(state, "测试"); err != nil {
+		t.Fatalf("发送失败: %v", err)
+	}
+	auths := f.gotAuths()
+	if len(auths) != 1 || auths[0] != "\x00alice\x00s3cret" {
+		t.Errorf("AUTH PLAIN 应该收到 \\0alice\\0s3cret,实际 %q", auths)
+	}
+	if len(f.gotMessages()) != 1 {
+		t.Errorf("应该收到 1 封邮件,实际 %d", len(f.gotMessages()))
+	}
+}
+
+// 收件人被拒要返回错误,而且错误里要说清是哪个收件人、对方回了什么。
+func TestEmailRecipientRejected(t *testing.T) {
+	f := newFakeSMTP(t)
+	f.setRejectRecipient("nope@example.com")
+	state := emailTestState(t, f, "none", "", "", "sender@example.com", "ok@example.com, nope@example.com")
+
+	err := sendEmail(state, "测试")
+	if err == nil {
+		t.Fatal("收件人被拒应该报错")
+	}
+	if !strings.Contains(err.Error(), "收件人被拒") || !strings.Contains(err.Error(), "nope@example.com") || !strings.Contains(err.Error(), "550") {
+		t.Errorf("错误要分得清是收件人被拒,实际: %v", err)
+	}
+}
+
+// 连不上要返回错误,而且要说清是连接失败,不是认证或收件人问题。
+func TestEmailConnectionRefused(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close() // 关掉的端口:连接直接被拒
+	host, portStr, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portStr)
+
+	state := testState(t)
+	state.Config.Set(types.Config{
+		EmailSMTPHost: host,
+		EmailSMTPPort: port,
+		EmailFrom:     "sender@example.com",
+		EmailTo:       "receiver@example.com",
+		EmailSecurity: "none",
+	})
+	err = sendEmail(state, "测试")
+	if err == nil {
+		t.Fatal("连不上应该报错")
+	}
+	if !strings.Contains(err.Error(), "连接 SMTP 服务器失败") {
+		t.Errorf("错误要说清是连接失败,实际: %v", err)
+	}
+}
+
+// 只配邮件也算"有通道可用",Broadcast 要把它计入送达数。
+func TestEmailBroadcastCountsChannel(t *testing.T) {
+	f := newFakeSMTP(t)
+	state := emailTestState(t, f, "none", "", "", "sender@example.com", "receiver@example.com")
+
+	if ok, reason := AnyAvailable(state, true); !ok {
+		t.Fatalf("只配邮件应该算可用,实际被拒: %s", reason)
+	}
+	delivered, channels := BroadcastWithStatus(state, "测试", nil)
+	if delivered != 1 {
+		t.Errorf("应该送达 1 个通道,实际 %d", delivered)
+	}
+	if len(channels) != 3 {
+		t.Fatalf("应该是 3 条通道,实际 %d", len(channels))
+	}
+	em := channels[2]
+	if em.Name != "Email" || !em.Configured || !em.OK {
+		t.Errorf("邮件通道状态不对: %+v", em)
+	}
+	if channels[0].Configured || channels[1].Configured {
+		t.Errorf("没配的通道不该算已配置: %+v", channels)
+	}
+}
+
+// Status 体检:对着假服务器 verifyRemote 要返回 OK;没配就是未配置。
+func TestEmailStatusVerifyRemote(t *testing.T) {
+	f := newFakeSMTP(t)
+	state := emailTestState(t, f, "none", "", "", "sender@example.com", "receiver@example.com")
+
+	chans := Status(state, true)
+	if len(chans) != 3 || !chans[2].Configured || !chans[2].OK {
+		t.Errorf("对着假服务器体检应该 OK,实际 %+v", chans[2])
+	}
+
+	plain := testState(t)
+	chans = Status(plain, true)
+	if chans[2].Configured || chans[2].OK {
+		t.Errorf("没配邮件时通道不该可用,实际 %+v", chans[2])
+	}
+	if !strings.Contains(chans[2].Detail, "未配置") {
+		t.Errorf("没配时要说未配置,实际 %q", chans[2].Detail)
+	}
+}
+
+// starttls 模式下服务器不报 STARTTLS:要明确报错,而不是悄悄明文发出去。
+func TestEmailStarttlsNotAdvertised(t *testing.T) {
+	f := newFakeSMTP(t)
+	f.setAdvertiseSTARTTLS(false)
+	state := emailTestState(t, f, "starttls", "", "", "sender@example.com", "receiver@example.com")
+
+	err := sendEmail(state, "测试")
+	if err == nil {
+		t.Fatal("服务器不支持 STARTTLS 应该报错")
+	}
+	if !strings.Contains(err.Error(), "不支持 STARTTLS") {
+		t.Errorf("错误要说清是不支持 STARTTLS,实际: %v", err)
+	}
+	if len(f.gotMessages()) != 0 {
+		t.Error("握手失败时一封邮件都不该发出去")
+	}
+}
+
+// tls(465)模式对着明文服务器:握手失败要报错。
+func TestEmailTLSModeHandshakeFails(t *testing.T) {
+	f := newFakeSMTP(t)
+	state := emailTestState(t, f, "tls", "", "", "sender@example.com", "receiver@example.com")
+
+	err := sendEmail(state, "测试")
+	if err == nil {
+		t.Fatal("隐式 TLS 握手失败应该报错")
+	}
+	if !strings.Contains(err.Error(), "连接 SMTP 服务器失败") {
+		t.Errorf("错误要说清是连接失败,实际: %v", err)
+	}
+}
+
+// 主题:取首行 + 前缀,超长截断,总长不超过 100 字符左右。
+func TestEmailSubject(t *testing.T) {
+	if got := emailSubject("🎉 VPS补货通知\n第二行"); got != "OVH 控制台: 🎉 VPS补货通知" {
+		t.Errorf("主题不对: %q", got)
+	}
+	long := strings.Repeat("A", 200)
+	got := emailSubject(long)
+	if len([]rune(got)) > 100 || !strings.HasSuffix(got, "…") || !strings.HasPrefix(got, "OVH 控制台: ") {
+		t.Errorf("超长主题要截断到 100 字符左右并带省略号,实际 %d 字符: %q", len([]rune(got)), got)
+	}
+	if got := emailSubject(""); got != "OVH 控制台: " {
+		t.Errorf("空消息的主题不对: %q", got)
 	}
 }

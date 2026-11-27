@@ -123,7 +123,7 @@ const pack: CommonLayerPack = {
       channelLine: "{{name}}: {{detail}}",
       channelUnavailable: "unavailable",
       channelSeparator: "; ",
-      noChannelConfigured: "No notification channel is configured yet (configure at least Telegram or a webhook)",
+      noChannelConfigured: "No notification channel is configured yet (configure at least one of Telegram, a webhook, or email)",
       noneDelivered: "Nothing was delivered",
       partialDelivered: "{{delivered}} delivered, but {{names}} failed: {{reasons}}",
       nameSeparator: ", ",
